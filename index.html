@@ -229,7 +229,7 @@ a{color:inherit}
 <div class="rings" aria-hidden="true"></div>
 <canvas id="fx" aria-hidden="true"></canvas>
 
-<button class="snd" type="button" aria-pressed="false" aria-label="Música: Noche de paz">
+<button class="snd" type="button" aria-pressed="true" aria-label="Música: Noche de paz">
   <svg class="off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M17 9l5 6M22 9l-5 6"/></svg>
   <svg class="on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19.5 5.5a9 9 0 0 1 0 13"/></svg>
 </button>
@@ -626,7 +626,8 @@ const Sound = (() => {
   const song = $("#song"), dataEl = $("#songdata");
   const b64 = dataEl ? dataEl.textContent.trim() : "";
   const MIME = "audio/mp4";
-  const api = { start, stop, sfx, onBlocked: null, get on() { return on; },
+  const api = { start, stop, sfx, unlock, onBlocked: null, get on() { return on; },
+    get playing() { return on && ((path === "webaudio" && !!ac && ac.state === "running") || ((path === "element" || path === "blob") && !song.paused)); },
     diag: () => ({ path, log: log.slice(-8), ac: ac ? ac.state : "none", session: navigator.audioSession ? navigator.audioSession.type : "n/a" }) };
   const N = n => 440 * Math.pow(2, (n - 69) / 12);
   const name = e => (e && (e.name || e.message)) || String(e);
@@ -737,6 +738,11 @@ const Sound = (() => {
       else if (!on) stop();
     });
   }
+  function unlock() {               // call inside a tap: lets an autoplay that the browser held back start sounding
+    init();
+    if (ac && ac.state !== "running") { try { ac.resume(); } catch (e) {} }
+    if ((path === "element" || path === "blob") && song.paused) { const pr = song.play(); if (pr && pr.catch) pr.catch(() => {}); }
+  }
   function stop() {
     on = false;
     stopBuffer(false);
@@ -777,8 +783,27 @@ let tapped = false;
 addEventListener("pointerdown", () => { tapped = true; }, { once: true, capture: true });
 const buzz = ms => { if (!tapped) return; try { navigator.vibrate && navigator.vibrate(ms); } catch (e) {} };
 const sndBtn = $(".snd");
-Sound.onBlocked = () => { sndBtn.setAttribute("aria-pressed", "false"); toast("Este visor no deja sonar la música"); };
+/* music is on by default; browsers only let it sound after the first tap, so every tap retries until it plays */
+let gestureAt = 0, startAt = 0, silentTap = false;
+const musicWanted = () => sndBtn.getAttribute("aria-pressed") === "true";
+function playNow() { startAt = performance.now(); Sound.start(); }
+Sound.onBlocked = () => {
+  if (gestureAt > startAt) { playNow(); return; }   // that attempt began before a tap: retry now that there is one
+  if (!gestureAt) return;                            // autoplay held back: wait for the first tap
+  sndBtn.setAttribute("aria-pressed", "false"); toast("Este visor no deja sonar la música");
+};
+const kick = () => {
+  gestureAt = performance.now();
+  if (!musicWanted() || Sound.playing) return;
+  silentTap = true; setTimeout(() => { silentTap = false; }, 800);
+  Sound.unlock();
+  if (!Sound.on) playNow();
+};
+["pointerdown", "touchend", "click", "keydown"].forEach(ev => addEventListener(ev, kick, { capture: true, passive: true }));
+playNow();
 sndBtn.addEventListener("click", () => {
+  if (silentTap && musicWanted()) { silentTap = false; hideHint(); return; }   // first tap on the button while still silent: it starts the music, not stops it
+  silentTap = false;
   const next = sndBtn.getAttribute("aria-pressed") !== "true";
   sndBtn.setAttribute("aria-pressed", String(next));
   next ? Sound.start() : Sound.stop();
@@ -820,7 +845,7 @@ const AUTO_DELAY = /[?&]auto\b/.test(location.search) ? 400 : 1500;
 if (G && !RM) { G.set("#bar", { scale: 0, opacity: 0 }); setTimeout(() => grow(), AUTO_DELAY); }
 let hintShown = false;
 function showHint() {
-  if (hintShown || !G || RM || Sound.on) return; hintShown = true;
+  if (hintShown || !G || RM || Sound.on || musicWanted()) return; hintShown = true;
   G.timeline().to("#hintSnd", { scale: 1, duration: .6, ease: "back.out(3)" })
     .to(".snd", { rotation: 12, duration: .12, yoyo: true, repeat: 7, ease: "sine.inOut" }, .2)
     .to("#hintSnd", { scale: 0, duration: .35, ease: "back.in(2)" }, "+=6");
